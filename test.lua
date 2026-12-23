@@ -1,8 +1,8 @@
--- Explorer — дерево файлов с иконками
--- Эмодзи в шрифте CC нет, поэтому используются символы:
---   ▼ ▶ — папка раскрыта / свёрнута
---   ▪   — файл
---   │ ├ └ ─ — линии дерева
+-- Explorer — дерево файлов (ASCII, работает в любой версии CC:Tweaked)
+-- Символы:
+--   [+]/[-] — папка свёрнута/раскрыта
+--   -       — файл
+--   |-- / `-- / |  — линии дерева
 -- Управление:
 --   ЛКМ по папке — раскрыть/свернуть
 --   ЛКМ по файлу — выделить
@@ -117,17 +117,17 @@ local function buildTree(root, expanded)
                 local childGutter
                 if isRoot then
                     childGutter = ""
-                elseif connector == "├─" then
-                    childGutter = gutter .. "│ "
+                elseif connector == "|--" then
+                    childGutter = gutter .. "|  "
                 else
-                    childGutter = gutter .. "  "
+                    childGutter = gutter .. "   "
                 end
                 for i, f in ipairs(files) do
                     local full
                     if path == "/" then full = "/" .. f
                     else full = path .. "/" .. f end
                     local isLast = (i == #files)
-                    walk(full, f, childGutter, isLast and "└─" or "├─", false)
+                    walk(full, f, childGutter, isLast and "`--" or "|--", false)
                 end
             end
         end
@@ -149,7 +149,6 @@ local function rebuildTree(s, keepPath)
     if s.sel < 1 then s.sel = 1 end
 end
 
--- vertical cursor in editor
 local function moveCursorVertical(s, delta)
     local target = s.cy + delta
     if target < 1 then target = 1 end
@@ -189,10 +188,10 @@ local function drawTree(inner, win, s)
 
             local line
             if item.isRoot then
-                line = (item.expanded and "▼ " or "▶ ") .. "/"
+                line = (item.expanded and "[-] " or "[+] ") .. "/"
             else
-                local marker = item.isDir and (item.expanded and "▼" or "▶") or "▪"
-                line = item.gutter .. item.connector .. marker .. " " .. item.name
+                local marker = item.isDir and (item.expanded and "[-]" or "[+]") or "-"
+                line = item.gutter .. item.connector .. " " .. marker .. " " .. item.name
             end
             if #line > inner_w then line = line:sub(1, inner_w) end
             inner.write(line)
