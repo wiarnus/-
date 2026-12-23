@@ -1,6 +1,6 @@
--- Console для aslanOS — мини-терминал с командами и neofetch
--- Команды: help, ls, cd, pwd, cat, echo, clear, neofetch, time, date, exit
--- PgUp/PgDn — скролл вывода
+-- Console — обёртка над shell + neofetch
+-- Всё стандартное (ls, cat, help, time, ...) идёт через shell.run.
+-- Своё: neofetch (новая команда), cd (state), clear, exit.
 
 local function join(dir, name)
     if dir == "/" then return "/" .. name end
@@ -10,15 +10,111 @@ end
 local function normalizePath(p)
     local parts = {}
     for seg in p:gmatch("[^/]+") do
-        if seg == ".." then
-            table.remove(parts)
-        elseif seg ~= "." then
-            parts[#parts+1] = seg
-        end
+        if seg == ".." then table.remove(parts)
+        elseif seg ~= "." then parts[#parts+1] = seg end
     end
     return "/" .. table.concat(parts, "/")
 end
 
+-- Виртуальный терминал: перехватывает вывод shell и превращает в строки
+local function makeCatcher(w, h)
+    local grid = {}
+    for y = 1, h do
+        grid[y] = {}
+        for x = 1, w do grid[y][x] = " " end
+    end
+    local cx, cy = 1, 1
+
+    local c = {}
+    function c.write(t)
+        t = tostring(t)
+        for i = 1, #t do
+            local ch = t:sub(i, i)
+            if ch == "\n" then
+                cx = 1; cy = cy + 1
+            else
+                if cy >= 1 and cy <= h and cx >= 1 and cx <= w then
+                    grid[cy][cx] = ch
+                end
+                cx = cx + 1
+                if cx > w then cx = 1; cy = cy + 1 end
+            end
+        end
+    end
+    function c.setCursorPos(x, y) cx = x; cy = y end
+    function c.getCursorPos() return cx, cy end
+    function c.setBackgroundColor() end
+    function c.setBackgroundColour() end
+    function c.setTextColor() end
+    function c.setTextColour() end
+    function c.getBackgroundColor() return colors.black end
+    function c.getBackgroundColour() return colors.black end
+    function c.getTextColor() return colors.white end
+    function c.getTextColour() return colors.white end
+    function c.clearLine()
+        if cy >= 1 and cy <= h then
+            for x = 1, w do grid[cy][x] = " " end
+        end
+    end
+    function c.clear()
+        for y = 1, h do
+            for x = 1, w do grid[y][x] = " " end
+        end
+        cx, cy = 1, 1
+    end
+    function c.setCursorBlink() end
+    function c.getSize() return w, h end
+    function c.scroll(n)
+        n = n or 1
+        if n > 0 then
+            for _ = 1, n do
+                table.remove(grid, 1)
+                local row = {}
+                for x = 1, w do row[x] = " " end
+                grid[h] = row
+            end
+        elseif n < 0 then
+            for _ = 1, -n do
+                table.remove(grid, h)
+                local row = {}
+                for x = 1, w do row[x] = " " end
+                table.insert(grid, 1, row)
+            end
+        end
+    end
+    function c.blit() end
+    function c.setPaletteColor() end
+    function c.getPaletteColor() return 0 end
+
+    function c.getLines()
+        local out = {}
+        for y = 1, h do
+            local row = table.concat(grid[y])
+            row = row:gsub("%s+$", "")
+            out[y] = row
+        end
+        while #out > 0 and out[#out] == "" do table.remove(out) end
+        return out
+    end
+
+    return c
+end
+
+-- Проксирует команду в shell и возвращает строки вывода
+local function runShell(cmd, w, h)
+    local args = {}
+    for word in cmd:gmatch("%S+") do args[#args+1] = word end
+    if #args == 0 then return {} end
+
+    local catcher = makeCatcher(w, h)
+    local old = term.redirect(catcher)
+    local unpackFn = table.unpack or unpack
+    pcall(shell.run, unpackFn(args))
+    term.restore()
+    return catcher.getLines()
+end
+
+-- Своя команда: neofetch
 local function doNeofetch(s, win)
     local logo = {
         "  +-------+",
@@ -35,17 +131,14 @@ local function doNeofetch(s, win)
     local uh = math.floor(up / 3600)
     local um = math.floor((up % 3600) / 60)
     local us = up % 60
-    local w, h = win.w, win.h
     local pd = 0
-    if peripheral and peripheral.getNames then
-        pd = #peripheral.getNames()
-    end
+    if peripheral and peripheral.getNames then pd = #peripheral.getNames() end
     local info = {
         "OS:       aslanOS 1.0",
         "Host:     " .. host,
         "Kernel:   " .. ver,
         "Uptime:   " .. string.format("%dh %dm %ds", uh, um, us),
-        "Screen:   " .. w .. "x" .. h,
+        "Screen:   " .. win.w .. "x" .. win.h,
         "Periph:   " .. pd,
         "Day:      " .. os.day(),
         "Time:     " .. textutils.formatTime(os.time(), true),
@@ -62,96 +155,35 @@ end
 local function executeCommand(s, cmd, win)
     cmd = cmd:gsub("^%s+", ""):gsub("%s+$", "")
     if cmd == "" then return end
-    local commandName, arg = cmd:match("^(%S+)%s*(.*)$")
-    arg = arg or ""
 
-    if commandName == "help" then
-        s.print("Commands:")
-        s.print("  help        - this help")
-        s.print("  ls [dir]    - list files")
-        s.print("  cd <dir>    - change directory")
-        s.print("  pwd         - print current directory")
-        s.print("  cat <file>  - print file content")
-        s.print("  echo <text> - print text")
-        s.print("  clear       - clear output")
-        s.print("  neofetch    - system information")
-        s.print("  time        - current time")
-        s.print("  date        - current day")
-        s.print("  exit        - close console")
+    if cmd == "neofetch" then doNeofetch(s, win); return end
+    if cmd == "clear" then s.lines = {}; return end
+    if cmd == "exit" then s.closeRequested = true; return end
 
-    elseif commandName == "ls" then
-        local dir
-        if arg == "" then dir = s.cwd
-        elseif arg:sub(1,1) == "/" then dir = normalizePath(arg)
-        else dir = normalizePath(join(s.cwd, arg)) end
-        if not fs.exists(dir) then s.print("No such directory: " .. dir); return end
-        if not fs.isDir(dir) then s.print("Not a directory: " .. dir); return end
-        local ok, files = pcall(fs.list, dir)
-        if not ok then s.print("Cannot list: " .. dir); return end
-        if #files == 0 then s.print("(empty)"); return end
-        table.sort(files)
-        for _, f in ipairs(files) do
-            local full = join(dir, f)
-            if fs.isDir(full) then
-                s.print("[DIR]  " .. f .. "/")
-            else
-                local sz = 0
-                local ok2, sz2 = pcall(fs.getSize, full)
-                if ok2 then sz = sz2 end
-                s.print("       " .. f .. "  (" .. sz .. "b)")
-            end
-        end
-
-    elseif commandName == "cd" then
+    -- cd: shell's cd не пробрасывается в родителя, поэтому своё
+    local cdTarget
+    if cmd == "cd" then cdTarget = "/"
+    else cdTarget = cmd:match("^cd%s+(.+)$") end
+    if cdTarget then
         local target
-        if arg == "" then target = "/"
-        elseif arg:sub(1,1) == "/" then target = normalizePath(arg)
-        else target = normalizePath(join(s.cwd, arg)) end
-        if not fs.exists(target) then s.print("No such directory: " .. target); return end
-        if not fs.isDir(target) then s.print("Not a directory: " .. target); return end
+        if cdTarget:sub(1, 1) == "/" then target = normalizePath(cdTarget)
+        else target = normalizePath(join(s.cwd, cdTarget)) end
+        if not fs.exists(target) then
+            s.print("cd: " .. target .. ": No such file or directory"); return
+        end
+        if not fs.isDir(target) then
+            s.print("cd: " .. target .. ": Not a directory"); return
+        end
         s.cwd = target
+        return
+    end
 
-    elseif commandName == "pwd" then
-        s.print(s.cwd)
-
-    elseif commandName == "cat" then
-        if arg == "" then s.print("Usage: cat <file>"); return end
-        local target
-        if arg:sub(1,1) == "/" then target = normalizePath(arg)
-        else target = normalizePath(join(s.cwd, arg)) end
-        if not fs.exists(target) then s.print("No such file: " .. target); return end
-        if fs.isDir(target) then s.print("Is a directory: " .. target); return end
-        local f = fs.open(target, "r")
-        if not f then s.print("Cannot read: " .. target); return end
-        local content = f.readAll() or ""
-        f.close()
-        content = content:gsub("\r\n", "\n"):gsub("\r", "\n")
-        if content == "" then return end
-        if content:sub(-1) == "\n" then content = content:sub(1, -2) end
-        for line in (content .. "\n"):gmatch("(.-)\n") do
-            s.print(line)
-        end
-
-    elseif commandName == "echo" then
-        s.print(arg)
-
-    elseif commandName == "clear" then
-        s.lines = {}
-
-    elseif commandName == "neofetch" then
-        doNeofetch(s, win)
-
-    elseif commandName == "time" then
-        s.print(textutils.formatTime(os.time(), true))
-
-    elseif commandName == "date" then
-        s.print("Day " .. os.day())
-
-    elseif commandName == "exit" then
-        s.closeRequested = true
-
-    else
-        s.print("Unknown command: " .. commandName)
+    -- всё остальное через shell
+    if shell and shell.setDir then pcall(shell.setDir, s.cwd) end
+    local w, h = win.inner.getSize()
+    local output = runShell(cmd, w, h * 4)
+    for _, line in ipairs(output) do
+        s.print(line)
     end
 end
 
@@ -172,9 +204,8 @@ return {
             if #s.lines > 1000 then table.remove(s.lines, 1) end
         end
 
-        s.print("aslanOS Console v1.0")
-        s.print("Type 'help' for commands, 'neofetch' for info")
-        s.print("")
+        s.print("aslanOS Console")
+        s.print("Type 'help' or 'neofetch'")
     end,
 
     draw = function(win)
@@ -201,7 +232,6 @@ return {
             end
         end
 
-        -- prompt
         inner.setCursorPos(1, h)
         inner.clearLine()
         inner.setBackgroundColor(colors.black)
@@ -209,12 +239,9 @@ return {
         inner.write("> ")
         inner.setTextColor(colors.white)
         local inputStr = s.input
-        if #inputStr > w - 3 then
-            inputStr = inputStr:sub(-(w - 3))
-        end
+        if #inputStr > w - 3 then inputStr = inputStr:sub(-(w - 3)) end
         inner.write(inputStr)
 
-        -- cursor (white block)
         local cursorX = 3 + #inputStr
         if cursorX <= w then
             inner.setBackgroundColor(colors.white)
@@ -244,8 +271,7 @@ return {
         elseif e == "key" then
             local k = event[2]
             if k == keys.backspace then
-                s.input = s.input:sub(1, -2)
-                return true
+                s.input = s.input:sub(1, -2); return true
             elseif k == keys.enter then
                 local cmd = s.input
                 s.input = ""
@@ -258,10 +284,7 @@ return {
                 end
                 return true
             elseif k == keys.pageUp then
-                s.scroll = s.scroll + 5
-                if s.scroll > math.max(0, #s.lines - 1) then
-                    s.scroll = math.max(0, #s.lines - 1)
-                end
+                s.scroll = math.min(s.scroll + 5, math.max(0, #s.lines - 1))
                 return true
             elseif k == keys.pageDown then
                 s.scroll = math.max(0, s.scroll - 5)
