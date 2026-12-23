@@ -16,7 +16,7 @@ local function normalizePath(p)
     return "/" .. table.concat(parts, "/")
 end
 
--- Виртуальный терминал: перехватывает вывод shell и превращает в строки
+-- Виртуальный терминал: перехватывает вывод shell
 local function makeCatcher(w, h)
     local grid = {}
     for y = 1, h do
@@ -26,7 +26,8 @@ local function makeCatcher(w, h)
     local cx, cy = 1, 1
 
     local c = {}
-    function c.write(t)
+
+    c.write = function(t)
         t = tostring(t)
         for i = 1, #t do
             local ch = t:sub(i, i)
@@ -41,30 +42,23 @@ local function makeCatcher(w, h)
             end
         end
     end
-    function c.setCursorPos(x, y) cx = x; cy = y end
-    function c.getCursorPos() return cx, cy end
-    function c.setBackgroundColor() end
-    function c.setBackgroundColour() end
-    function c.setTextColor() end
-    function c.setTextColour() end
-    function c.getBackgroundColor() return colors.black end
-    function c.getBackgroundColour() return colors.black end
-    function c.getTextColor() return colors.white end
-    function c.getTextColour() return colors.white end
-    function c.clearLine()
-        if cy >= 1 and cy <= h then
-            for x = 1, w do grid[cy][x] = " " end
-        end
-    end
-    function c.clear()
+    c.setCursorPos = function(x, y) cx = x; cy = y end
+    c.getCursorPos = function() return cx, cy end
+    c.getSize = function() return w, h end
+    c.setCursorBlink = function() end
+    c.getCursorBlink = function() return false end
+    c.clear = function()
         for y = 1, h do
             for x = 1, w do grid[y][x] = " " end
         end
         cx, cy = 1, 1
     end
-    function c.setCursorBlink() end
-    function c.getSize() return w, h end
-    function c.scroll(n)
+    c.clearLine = function()
+        if cy >= 1 and cy <= h then
+            for x = 1, w do grid[cy][x] = " " end
+        end
+    end
+    c.scroll = function(n)
         n = n or 1
         if n > 0 then
             for _ = 1, n do
@@ -82,11 +76,22 @@ local function makeCatcher(w, h)
             end
         end
     end
-    function c.blit() end
-    function c.setPaletteColor() end
-    function c.getPaletteColor() return 0 end
+    c.blit = function() end
+    c.setPaletteColor = function() end
+    c.setPaletteColour = function() end
+    c.getPaletteColor = function() return 0 end
+    c.getPaletteColour = function() return 0 end
+    c.isColor = function() return true end
+    c.setTextColor = function() end
+    c.setTextColour = function() end
+    c.getTextColor = function() return colors.white end
+    c.getTextColour = function() return colors.white end
+    c.setBackgroundColor = function() end
+    c.setBackgroundColour = function() end
+    c.getBackgroundColor = function() return colors.black end
+    c.getBackgroundColour = function() return colors.black end
 
-    function c.getLines()
+    c.getLines = function()
         local out = {}
         for y = 1, h do
             local row = table.concat(grid[y])
@@ -97,24 +102,32 @@ local function makeCatcher(w, h)
         return out
     end
 
+    -- страховка: любая неопределённая функция терминала — noop
+    setmetatable(c, { __index = function() return function() end end })
+
     return c
 end
 
--- Проксирует команду в shell и возвращает строки вывода
 local function runShell(cmd, w, h)
     local args = {}
     for word in cmd:gmatch("%S+") do args[#args+1] = word end
     if #args == 0 then return {} end
 
     local catcher = makeCatcher(w, h)
-    local old = term.redirect(catcher)
+    local old = term.current()
+    term.redirect(catcher)
     local unpackFn = table.unpack or unpack
-    pcall(shell.run, unpackFn(args))
-    term.restore()
+    local ok, runOk, msg = pcall(shell.run, unpackFn(args))
+    term.redirect(old)
+
+    if not ok then
+        return { "Error: " .. tostring(runOk) }
+    elseif not runOk and msg then
+        return { tostring(msg) }
+    end
     return catcher.getLines()
 end
 
--- Своя команда: neofetch
 local function doNeofetch(s, win)
     local logo = {
         "  +-------+",
@@ -160,7 +173,6 @@ local function executeCommand(s, cmd, win)
     if cmd == "clear" then s.lines = {}; return end
     if cmd == "exit" then s.closeRequested = true; return end
 
-    -- cd: shell's cd не пробрасывается в родителя, поэтому своё
     local cdTarget
     if cmd == "cd" then cdTarget = "/"
     else cdTarget = cmd:match("^cd%s+(.+)$") end
@@ -178,7 +190,6 @@ local function executeCommand(s, cmd, win)
         return
     end
 
-    -- всё остальное через shell
     if shell and shell.setDir then pcall(shell.setDir, s.cwd) end
     local w, h = win.inner.getSize()
     local output = runShell(cmd, w, h * 4)
