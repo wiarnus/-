@@ -1,4 +1,5 @@
--- Console — shell proxy + neofetch + wget
+-- Console — хардкод-консоль, без redirect
+-- Команды: help, ls, cd, pwd, cat, echo, clear, time, date, neofetch, wget, exit
 
 local function join(dir, name)
     if dir == "/" then return "/" .. name end
@@ -14,94 +15,15 @@ local function normalizePath(p)
     return "/" .. table.concat(parts, "/")
 end
 
--- Виртуальный терминал. Все методы через __index возвращают no-op функцию —
--- term.redirect проверяет type(target[name]) == "function" и этого достаточно.
-local function makeCatcher(w, h)
-    local grid = {}
-    for y = 1, h do
-        grid[y] = {}
-        for x = 1, w do grid[y][x] = " " end
-    end
-    local cx, cy = 1, 1
-
-    local c = setmetatable({}, { __index = function() return function() end end })
-
-    function c.write(t)
-        t = tostring(t)
-        for i = 1, #t do
-            local ch = t:sub(i, i)
-            if ch == "\n" then
-                cx = 1; cy = cy + 1
-            else
-                if cy >= 1 and cy <= h and cx >= 1 and cx <= w then
-                    grid[cy][cx] = ch
-                end
-                cx = cx + 1
-                if cx > w then cx = 1; cy = cy + 1 end
-            end
-        end
-    end
-    function c.setCursorPos(x, y) cx = x; cy = y end
-    function c.getCursorPos() return cx, cy end
-    function c.getSize() return w, h end
-    function c.clear()
-        for y = 1, h do for x = 1, w do grid[y][x] = " " end end
-        cx, cy = 1, 1
-    end
-    function c.clearLine()
-        if cy >= 1 and cy <= h then
-            for x = 1, w do grid[cy][x] = " " end
-        end
-    end
-    function c.scroll(n)
-        n = n or 1
-        if n > 0 then
-            for _ = 1, n do
-                table.remove(grid, 1)
-                local row = {}
-                for x = 1, w do row[x] = " " end
-                grid[h] = row
-            end
-        elseif n < 0 then
-            for _ = 1, -n do
-                table.remove(grid, h)
-                local row = {}
-                for x = 1, w do row[x] = " " end
-                table.insert(grid, 1, row)
-            end
-        end
-    end
-    function c.getLines()
-        local out = {}
-        for y = 1, h do
-            local row = table.concat(grid[y])
-            row = row:gsub("%s+$", "")
-            out[y] = row
-        end
-        while #out > 0 and out[#out] == "" do table.remove(out) end
-        return out
-    end
-
-    return c
+local function resolvePath(cwd, p)
+    if p:sub(1, 1) == "/" then return normalizePath(p) end
+    return normalizePath(join(cwd, p))
 end
 
-local function runShell(cmd, w, h)
-    local args = {}
-    for word in cmd:gmatch("%S+") do args[#args+1] = word end
-    if #args == 0 then return {} end
-
-    local catcher = makeCatcher(w, h)
-    local old = term.current()
-    local rok = pcall(term.redirect, catcher)
-    if not rok then
-        return { "redirect failed" }
-    end
-
-    local unpack = table.unpack or unpack
-    pcall(shell.run, unpack(args))
-    pcall(term.redirect, old)
-
-    return catcher.getLines()
+local function formatSize(n)
+    if n < 1024 then return n .. "b" end
+    if n < 1024 * 1024 then return string.format("%.1fkb", n / 1024) end
+    return string.format("%.1fmb", n / 1024 / 1024)
 end
 
 local function doNeofetch(s, win)
@@ -141,38 +63,143 @@ local function doNeofetch(s, win)
     end
 end
 
+local function cmdLs(s, arg)
+    local target = (arg ~= "" and resolvePath(s.cwd, arg)) or s.cwd
+    if not fs.exists(target) then
+        s.print("ls: " .. target .. ": No such file or directory"); return
+    end
+    if not fs.isDir(target) then
+        s.print("ls: " .. target .. ": Not a directory"); return
+    end
+    local ok, files = pcall(fs.list, target)
+    if not ok then s.print("ls: cannot list " .. target); return end
+    if #files == 0 then s.print("(empty)"); return end
+    table.sort(files)
+    for _, f in ipairs(files) do
+        local full = join(target, f)
+        if fs.isDir(full) then
+            s.print("[DIR]  " .. f .. "/")
+        else
+            local sz = 0
+            local ok2, sz2 = pcall(fs.getSize, full)
+            if ok2 then sz = sz2 end
+            s.print("       " .. f .. "  (" .. formatSize(sz) .. ")")
+        end
+    end
+end
+
+local function cmdCd(s, arg)
+    local target
+    if arg == "" then target = "/"
+    else target = resolvePath(s.cwd, arg) end
+    if not fs.exists(target) then
+        s.print("cd: " .. target .. ": No such file or directory"); return
+    end
+    if not fs.isDir(target) then
+        s.print("cd: " .. target .. ": Not a directory"); return
+    end
+    s.cwd = target
+end
+
+local function cmdCat(s, arg)
+    if arg == "" then s.print("cat: missing filename"); return end
+    local target = resolvePath(s.cwd, arg)
+    if not fs.exists(target) then
+        s.print("cat: " .. target .. ": No such file"); return
+    end
+    if fs.isDir(target) then
+        s.print("cat: " .. target .. ": Is a directory"); return
+    end
+    local f = fs.open(target, "r")
+    if not f then s.print("cat: cannot read " .. target); return end
+    local content = f.readAll() or ""
+    f.close()
+    content = content:gsub("\r\n", "\n"):gsub("\r", "\n")
+    if content == "" then return end
+    if content:sub(-1) == "\n" then content = content:sub(1, -2) end
+    for line in (content .. "\n"):gmatch("(.-)\n") do
+        s.print(line)
+    end
+end
+
+local function cmdWget(s, arg)
+    if arg == "" then
+        s.print("wget: missing URL")
+        s.print("usage: wget <url> [filename]")
+        return
+    end
+    local url, filename = arg:match("^(%S+)%s*(%S*)$")
+    if not url then s.print("wget: invalid URL"); return end
+
+    if not filename or filename == "" then
+        filename = url:match("([^/]+)$") or "download"
+        filename = filename:gsub("%?.*$", "")
+        if filename == "" then filename = "download" end
+    end
+
+    local target = resolvePath(s.cwd, filename)
+
+    s.print("Connecting to " .. url .. "...")
+    local ok, handle, err = pcall(http.get, url)
+    if not ok then
+        s.print("wget: " .. tostring(handle)); return
+    end
+    if not handle then
+        s.print("wget: " .. tostring(err or "request failed")); return
+    end
+
+    local content = handle.readAll()
+    handle.close()
+
+    if not content then
+        s.print("wget: empty response"); return
+    end
+
+    local f, ferr = fs.open(target, "w")
+    if not f then
+        s.print("wget: cannot write " .. target .. ": " .. tostring(ferr)); return
+    end
+    f.write(content)
+    f.close()
+    s.print("Saved " .. #content .. " bytes to " .. target)
+end
+
 local function executeCommand(s, cmd, win)
     cmd = cmd:gsub("^%s+", ""):gsub("%s+$", "")
     if cmd == "" then return end
 
-    if cmd == "neofetch" then doNeofetch(s, win); return end
-    if cmd == "clear" then s.lines = {}; return end
-    if cmd == "exit" then s.closeRequested = true; return end
+    local commandName, arg = cmd:match("^(%S+)%s*(.*)$")
+    arg = arg or ""
 
-    -- cd — своё, потому что shell.setDir надо синхронизировать с нашим cwd
-    local cdTarget
-    if cmd == "cd" then cdTarget = "/"
-    else cdTarget = cmd:match("^cd%s+(.+)$") end
-    if cdTarget then
-        local target
-        if cdTarget:sub(1, 1) == "/" then target = normalizePath(cdTarget)
-        else target = normalizePath(join(s.cwd, cdTarget)) end
-        if not fs.exists(target) then
-            s.print("cd: " .. target .. ": No such directory"); return
-        end
-        if not fs.isDir(target) then
-            s.print("cd: " .. target .. ": Not a directory"); return
-        end
-        s.cwd = target
-        return
-    end
+    if commandName == "help" then
+        s.print("Commands:")
+        s.print("  help              - this help")
+        s.print("  ls [path]         - list files")
+        s.print("  cd <path>         - change directory")
+        s.print("  pwd               - current directory")
+        s.print("  cat <file>        - print file")
+        s.print("  echo <text>       - print text")
+        s.print("  clear             - clear screen")
+        s.print("  time              - current time")
+        s.print("  date              - current day")
+        s.print("  neofetch          - system info")
+        s.print("  wget <url> [file] - download file")
+        s.print("  exit              - close console")
 
-    -- всё остальное в shell (ls, cat, help, wget, time, date, ...)
-    if shell and shell.setDir then pcall(shell.setDir, s.cwd) end
-    local w, h = win.inner.getSize()
-    local output = runShell(cmd, w, h * 4)
-    for _, line in ipairs(output) do
-        s.print(line)
+    elseif commandName == "ls" then cmdLs(s, arg)
+    elseif commandName == "cd" then cmdCd(s, arg)
+    elseif commandName == "pwd" then s.print(s.cwd)
+    elseif commandName == "cat" then cmdCat(s, arg)
+    elseif commandName == "echo" then s.print(arg)
+    elseif commandName == "clear" then s.lines = {}
+    elseif commandName == "time" then s.print(textutils.formatTime(os.time(), true))
+    elseif commandName == "date" then s.print("Day " .. os.day())
+    elseif commandName == "neofetch" then doNeofetch(s, win)
+    elseif commandName == "wget" then cmdWget(s, arg)
+    elseif commandName == "exit" then s.closeRequested = true
+    else
+        s.print("Unknown command: " .. commandName)
+        s.print("Try 'help'")
     end
 end
 
@@ -193,8 +220,9 @@ return {
             if #s.lines > 1000 then table.remove(s.lines, 1) end
         end
 
-        s.print("aslanOS Console")
-        s.print("Type 'help', 'neofetch' or 'wget <url>'")
+        s.print("aslanOS Console v1.0")
+        s.print("Type 'help' or 'neofetch'")
+        s.print("")
     end,
 
     draw = function(win)
@@ -225,13 +253,16 @@ return {
         inner.clearLine()
         inner.setBackgroundColor(colors.black)
         inner.setTextColor(colors.lightGray)
-        inner.write("> ")
+        inner.write(s.cwd .. "> ")
         inner.setTextColor(colors.white)
+        local prefixLen = #s.cwd + 2
         local inputStr = s.input
-        if #inputStr > w - 3 then inputStr = inputStr:sub(-(w - 3)) end
+        local maxInput = w - prefixLen - 1
+        if maxInput < 1 then maxInput = 1 end
+        if #inputStr > maxInput then inputStr = inputStr:sub(-maxInput) end
         inner.write(inputStr)
 
-        local cursorX = 3 + #inputStr
+        local cursorX = prefixLen + 1 + #inputStr
         if cursorX <= w then
             inner.setBackgroundColor(colors.white)
             inner.setTextColor(colors.black)
@@ -264,7 +295,7 @@ return {
             elseif k == keys.enter then
                 local cmd = s.input
                 s.input = ""
-                s.print("> " .. cmd)
+                s.print(s.cwd .. "> " .. cmd)
                 executeCommand(s, cmd, win)
                 s.scroll = 0
                 if s.closeRequested then
