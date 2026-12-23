@@ -1,5 +1,5 @@
 -- Console — хардкод-консоль, без redirect
--- Команды: help, ls, cd, pwd, cat, echo, clear, time, date, neofetch, wget, exit
+-- Команды: help, ls, cd, pwd, cat, echo, clear, time, date, neofetch, wget, rm, exit
 
 local function join(dir, name)
     if dir == "/" then return "/" .. name end
@@ -164,6 +164,64 @@ local function cmdWget(s, arg)
     s.print("Saved " .. #content .. " bytes to " .. target)
 end
 
+local function deleteRec(path)
+    if not path or path == "/" then return false end
+    if not fs.exists(path) then return false end
+    if fs.isDir(path) then
+        local ok, files = pcall(fs.list, path)
+        if ok then
+            for _, f in ipairs(files) do
+                deleteRec(path .. "/" .. f)
+            end
+        end
+        fs.delete(path)
+    else
+        fs.delete(path)
+    end
+    return true
+end
+
+local function cmdRm(s, arg)
+    if arg == "" then
+        s.print("rm: missing operand")
+        s.print("usage: rm [-r] <path>")
+        return
+    end
+
+    local flags, path = arg:match("^(%-%S+)%s+(.+)$")
+    if not flags then
+        flags = ""
+        path = arg
+    end
+
+    if path == "" then
+        s.print("rm: missing operand"); return
+    end
+
+    local target = resolvePath(s.cwd, path)
+
+    -- защита от сноса корня
+    if target == "/" then
+        s.print("rm: refusing to remove '/'"); return
+    end
+
+    if not fs.exists(target) then
+        s.print("rm: " .. target .. ": No such file or directory"); return
+    end
+
+    if fs.isDir(target) then
+        if not flags:find("r") and not flags:find("R") then
+            s.print("rm: " .. target .. ": Is a directory (use -r)")
+            return
+        end
+        deleteRec(target)
+        s.print("Removed directory " .. target)
+    else
+        fs.delete(target)
+        s.print("Removed " .. target)
+    end
+end
+
 local function executeCommand(s, cmd, win)
     cmd = cmd:gsub("^%s+", ""):gsub("%s+$", "")
     if cmd == "" then return end
@@ -184,6 +242,7 @@ local function executeCommand(s, cmd, win)
         s.print("  date              - current day")
         s.print("  neofetch          - system info")
         s.print("  wget <url> [file] - download file")
+        s.print("  rm [-r] <path>    - remove file/directory")
         s.print("  exit              - close console")
 
     elseif commandName == "ls" then cmdLs(s, arg)
@@ -196,6 +255,7 @@ local function executeCommand(s, cmd, win)
     elseif commandName == "date" then s.print("Day " .. os.day())
     elseif commandName == "neofetch" then doNeofetch(s, win)
     elseif commandName == "wget" then cmdWget(s, arg)
+    elseif commandName == "rm" then cmdRm(s, arg)
     elseif commandName == "exit" then s.closeRequested = true
     else
         s.print("Unknown command: " .. commandName)
