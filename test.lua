@@ -1,15 +1,7 @@
 -- Explorer — Windows-подобный файловый менеджер с деревом
--- Верхняя панель: [<] [>] [^] + поле пути (белое)
--- Список: дерево с иконками [+] [-] и размерами
--- Статус: количество элементов + путь
--- Кнопки:
---   [<] — свернуть выделенную папку (или перейти к родителю)
---   [>] — развернуть выделенную папку
---   [^] — перейти к родителю
---   ЛКМ по папке — развернуть/свернуть
---   ПКМ — контекстное меню
---   Enter — открыть файл / развернуть папку
---   Delete — удалить, Backspace — к родителю
+-- Окно 46x15, белый фон
+-- Меню по ПКМ: ЛКМ по пункту — действие, ПКМ — закрыть без действия
+-- Корень / нельзя удалить
 
 local function join(dir, name)
     if dir == "/" then return "/" .. name end
@@ -50,6 +42,7 @@ local function c2b(str, charPos)
 end
 
 local function deleteRec(p)
+    if not p or p == "/" then return end
     if not fs.exists(p) then return end
     if fs.isDir(p) then
         for _, f in ipairs(fs.list(p)) do deleteRec(p .. "/" .. f) end
@@ -107,11 +100,8 @@ local function buildTree(root, expanded)
     local function walk(path, name, gutter, connector, isRoot)
         local isDir = fs.isDir(path)
         local isExpanded
-        if isRoot then
-            isExpanded = true
-        else
-            isExpanded = expanded[path] == true
-        end
+        if isRoot then isExpanded = true
+        else isExpanded = expanded[path] == true end
         local size = 0
         if not isDir then
             local ok, sz = pcall(fs.getSize, path)
@@ -127,13 +117,9 @@ local function buildTree(root, expanded)
             if ok then
                 table.sort(files)
                 local childGutter
-                if isRoot then
-                    childGutter = ""
-                elseif connector == "|--" then
-                    childGutter = gutter .. "|  "
-                else
-                    childGutter = gutter .. "   "
-                end
+                if isRoot then childGutter = ""
+                elseif connector == "|--" then childGutter = gutter .. "|  "
+                else childGutter = gutter .. "   " end
                 for i, f in ipairs(files) do
                     local full
                     if path == "/" then full = "/" .. f
@@ -176,7 +162,6 @@ local function drawToolbar(inner, win, s)
     inner.setTextColor(colors.white)
     inner.setCursorPos(1, 1)
     inner.clearLine()
-    
     if s.mode == "editor" then
         inner.setCursorPos(1, 1)
         inner.setBackgroundColor(colors.lightGray)
@@ -191,23 +176,15 @@ local function drawToolbar(inner, win, s)
     else
         inner.setCursorPos(1, 1)
         inner.write("[<][>][^]")
-        
         local cur = s.items[s.sel]
         local path
         if cur then
-            if cur.isDir then path = cur.path
-            else path = parent(cur.path) end
-        else
-            path = "/"
-        end
-        
+            if cur.isDir then path = cur.path else path = parent(cur.path) end
+        else path = "/" end
         local available = win.w - 9
         if available < 5 then available = 5 end
         local maxLen = available - 1
-        if #path > maxLen then
-            path = "..." .. path:sub(-(maxLen - 3))
-        end
-        
+        if #path > maxLen then path = "..." .. path:sub(-(maxLen - 3)) end
         inner.setCursorPos(10, 1)
         inner.setBackgroundColor(colors.white)
         inner.setTextColor(colors.black)
@@ -215,7 +192,6 @@ local function drawToolbar(inner, win, s)
         padded = padded .. string.rep(" ", available - #padded)
         inner.write(padded)
     end
-    
     inner.setBackgroundColor(colors.black)
     inner.setTextColor(colors.white)
 end
@@ -225,7 +201,6 @@ local function drawStatusBar(inner, win, s)
     inner.setTextColor(colors.white)
     inner.setCursorPos(1, win.h - 1)
     inner.clearLine()
-    
     local text
     if s.mode == "editor" then
         text = " " .. #s.lines .. " lines | Ln " .. s.cy .. ", Col " .. s.cx
@@ -235,18 +210,12 @@ local function drawStatusBar(inner, win, s)
         if sel then
             local p = sel.path
             local maxP = win.w - 15
-            if maxP > 5 and #p > maxP then
-                p = "..." .. p:sub(-(maxP - 3))
-            end
-            if maxP > 5 then
-                text = text .. " | " .. p
-            end
+            if maxP > 5 and #p > maxP then p = "..." .. p:sub(-(maxP - 3)) end
+            if maxP > 5 then text = text .. " | " .. p end
         end
     end
-    
     if #text > win.w then text = text:sub(1, win.w) end
     inner.write(text)
-    
     inner.setBackgroundColor(colors.black)
     inner.setTextColor(colors.white)
 end
@@ -256,52 +225,41 @@ local function drawTree(inner, win, s)
     local listBottom = win.h - 2
     local vis = listBottom - LIST_TOP + 1
     if vis < 1 then return end
-    
     if s.sel < s.scroll then s.scroll = s.sel end
     if s.sel > s.scroll + vis - 1 then s.scroll = s.sel - vis + 1 end
     local maxScroll = math.max(1, #s.items - vis + 1)
     if s.scroll > maxScroll then s.scroll = maxScroll end
     if s.scroll < 1 then s.scroll = 1 end
-    
+
     for i = 1, vis do
         local idx = s.scroll + i - 1
         local item = s.items[idx]
         local row = LIST_TOP + i - 1
-        
-        -- ВАЖНО: сначала цвет, потом clearLine
         if idx == s.sel then
             inner.setBackgroundColor(colors.lightBlue)
             inner.setTextColor(colors.black)
-        elseif item and item.isDir then
-            inner.setBackgroundColor(colors.black)
-            inner.setTextColor(colors.yellow)
         else
-            inner.setBackgroundColor(colors.black)
-            inner.setTextColor(colors.white)
+            inner.setBackgroundColor(colors.white)
+            if item and item.isDir then inner.setTextColor(colors.blue)
+            else inner.setTextColor(colors.black) end
         end
-        
         inner.setCursorPos(1, row)
         inner.clearLine()
-        
         if item then
             local line
-            if item.isRoot then
-                line = "[-] /"
+            if item.isRoot then line = "[-] /"
             else
                 local marker = item.isDir and (item.expanded and "[-]" or "[+]") or "   "
                 line = item.gutter .. item.connector .. " " .. marker .. " " .. item.name
                 if not item.isDir and item.size > 0 then
                     local sizeStr = " (" .. formatSize(item.size) .. ")"
-                    if #line + #sizeStr <= inner_w then
-                        line = line .. sizeStr
-                    end
+                    if #line + #sizeStr <= inner_w then line = line .. sizeStr end
                 end
             end
             if #line > inner_w then line = line:sub(1, inner_w) end
             inner.write(line)
         end
     end
-    
     inner.setBackgroundColor(colors.black)
     inner.setTextColor(colors.white)
 end
@@ -311,22 +269,20 @@ local function drawEditor(inner, win, s)
     local listBottom = win.h - 2
     local vis = listBottom - LIST_TOP + 1
     if vis < 1 then return end
-    
     if s.cy < s.editScroll then s.editScroll = s.cy end
     if s.cy > s.editScroll + vis - 1 then s.editScroll = s.cy - vis + 1 end
     local maxScroll = math.max(1, #s.lines - vis + 1)
     if s.editScroll > maxScroll then s.editScroll = maxScroll end
     if s.editScroll < 1 then s.editScroll = 1 end
-    
     if s.cx - s.hscroll < 1 then s.hscroll = s.cx - 1 end
     if s.cx - s.hscroll > inner_w then s.hscroll = s.cx - inner_w end
     if s.hscroll < 0 then s.hscroll = 0 end
-    
+
     for i = 1, vis do
         local li = s.editScroll + i - 1
         local row = LIST_TOP + i - 1
-        inner.setBackgroundColor(colors.black)
-        inner.setTextColor(colors.white)
+        inner.setBackgroundColor(colors.white)
+        inner.setTextColor(colors.black)
         inner.setCursorPos(1, row)
         inner.clearLine()
         local line = s.lines[li]
@@ -340,7 +296,7 @@ local function drawEditor(inner, win, s)
             end
         end
     end
-    
+
     local curVisRow = s.cy - s.editScroll + LIST_TOP
     local curVisCol = s.cx - s.hscroll
     if curVisRow >= LIST_TOP and curVisRow < LIST_TOP + vis
@@ -351,15 +307,13 @@ local function drawEditor(inner, win, s)
             local bs = c2b(line, s.cx)
             local be = c2b(line, s.cx + 1) - 1
             ch = line:sub(bs, be)
-        else
-            ch = " "
-        end
-        inner.setBackgroundColor(colors.white)
-        inner.setTextColor(colors.black)
+        else ch = " " end
+        inner.setBackgroundColor(colors.black)
+        inner.setTextColor(colors.white)
         inner.setCursorPos(curVisCol, curVisRow)
         inner.write(ch)
     end
-    
+
     inner.setBackgroundColor(colors.black)
     inner.setTextColor(colors.white)
 end
@@ -371,14 +325,12 @@ local function drawMenu(inner, win, menu)
     end
     w = w + 2
     local h = #menu.items
-    
     local x, y = menu.x, menu.y
     if x + w - 1 > win.w then x = win.w - w + 1 end
     if x < 1 then x = 1 end
     if y + h - 1 > win.h - 2 then y = win.h - h - 1 end
     if y < 2 then y = 2 end
     menu.drawX, menu.drawY, menu.drawW, menu.drawH = x, y, w, h
-    
     for i = 1, h do
         inner.setBackgroundColor(colors.gray)
         inner.setTextColor(colors.white)
@@ -394,7 +346,7 @@ end
 return {
     title = "Explorer",
     icon  = ">>",
-    w = 52, h = 20,
+    w = 46, h = 15,
 
     init = function(win)
         local s = win.state
@@ -410,15 +362,9 @@ return {
     draw = function(win)
         local inner = win.inner
         local s = win.state
-        
         drawToolbar(inner, win, s)
-        
-        if s.mode == "editor" then
-            drawEditor(inner, win, s)
-        else
-            drawTree(inner, win, s)
-        end
-        
+        if s.mode == "editor" then drawEditor(inner, win, s)
+        else drawTree(inner, win, s) end
         if s.mode == "input" or s.mode == "confirm" then
             inner.setBackgroundColor(colors.gray)
             inner.setTextColor(colors.white)
@@ -433,14 +379,8 @@ return {
             end
             if #text > win.w then text = text:sub(1, win.w) end
             inner.write(text)
-        else
-            drawStatusBar(inner, win, s)
-        end
-        
-        if s.mode == "menu" and s.menu then
-            drawMenu(inner, win, s.menu)
-        end
-        
+        else drawStatusBar(inner, win, s) end
+        if s.mode == "menu" and s.menu then drawMenu(inner, win, s.menu) end
         inner.setBackgroundColor(colors.black)
         inner.setTextColor(colors.white)
     end,
@@ -448,8 +388,7 @@ return {
     handle = function(win, event)
         local s = win.state
         local e = event[1]
-        
-        -- INPUT
+
         if s.mode == "input" then
             if e == "char" then
                 if event[2] ~= "/" then s.input = s.input .. event[2] end
@@ -459,8 +398,7 @@ return {
                 return true
             elseif e == "key" then
                 local k = event[2]
-                if k == keys.backspace then
-                    s.input = s.input:sub(1, -2); return true
+                if k == keys.backspace then s.input = s.input:sub(1, -2); return true
                 elseif k == keys.enter then
                     if #s.input > 0 then
                         local full = join(s.inputDir or "/", s.input)
@@ -468,42 +406,38 @@ return {
                             if s.inputAction == "newfile" then
                                 local fh = fs.open(full, "w")
                                 if fh then fh.close() end
-                            elseif s.inputAction == "newdir" then
-                                fs.makeDir(full)
-                            end
+                            elseif s.inputAction == "newdir" then fs.makeDir(full) end
                             s.expanded[s.inputDir or "/"] = true
                             rebuildTree(s, full)
                         end
                     end
                     s.mode = "normal"; s.input = ""; return true
-                elseif k == keys.escape then
-                    s.mode = "normal"; s.input = ""; return true
-                end
+                elseif k == keys.escape then s.mode = "normal"; s.input = ""; return true end
             end
             return false
         end
-        
-        -- CONFIRM
+
         if s.mode == "confirm" then
             if e == "key" then
                 local k = event[2]
                 if k == keys.enter then
-                    deleteRec(s.pendingPath)
+                    -- защита от удаления корня
+                    if s.pendingPath and s.pendingPath ~= "/" then
+                        deleteRec(s.pendingPath)
+                    end
                     rebuildTree(s)
                     s.mode = "normal"; return true
-                elseif k == keys.escape then
-                    s.mode = "normal"; return true
-                end
+                elseif k == keys.escape then s.mode = "normal"; return true end
             end
             return false
         end
-        
-        -- MENU
+
         if s.mode == "menu" then
             if e == "mouse_click" then
-                local mx, my = event[3], event[4]
+                local btn, mx, my = event[2], event[3], event[4]
                 local m = s.menu
-                if m and m.drawX and mx >= m.drawX and mx < m.drawX + m.drawW
+                -- ЛКМ по пункту меню = выполнить действие
+                if btn == 1 and m and m.drawX and mx >= m.drawX and mx < m.drawX + m.drawW
                    and my >= m.drawY and my < m.drawY + m.drawH then
                     local idx = my - m.drawY + 1
                     local item = m.items[idx]
@@ -518,42 +452,31 @@ return {
                             s.editScroll = 1
                             s.hscroll = 0
                             s.mode = "editor"
-                        elseif action == "delete" and cur then
+                        elseif action == "delete" and cur and not cur.isRoot then
                             s.pendingPath = cur.path
                             s.confirmText = "Delete " .. cur.name .. "?"
                             s.mode = "confirm"
                         elseif action == "newfile" then
-                            s.inputAction = "newfile"
-                            s.inputDir = "/"
-                            s.input = ""
-                            s.mode = "input"
+                            s.inputAction = "newfile"; s.inputDir = "/"; s.input = ""; s.mode = "input"
                         elseif action == "newdir" then
-                            s.inputAction = "newdir"
-                            s.inputDir = "/"
-                            s.input = ""
-                            s.mode = "input"
+                            s.inputAction = "newdir"; s.inputDir = "/"; s.input = ""; s.mode = "input"
                         elseif action == "newfilehere" and cur and cur.isDir then
-                            s.inputAction = "newfile"
-                            s.inputDir = cur.path
-                            s.input = ""
-                            s.mode = "input"
+                            s.inputAction = "newfile"; s.inputDir = cur.path; s.input = ""; s.mode = "input"
                         elseif action == "newdirhere" and cur and cur.isDir then
-                            s.inputAction = "newdir"
-                            s.inputDir = cur.path
-                            s.input = ""
-                            s.mode = "input"
+                            s.inputAction = "newdir"; s.inputDir = cur.path; s.input = ""; s.mode = "input"
                         end
                     end
                 end
-                if s.mode == "menu" then s.mode = "normal"; s.menu = nil end
+                -- любой клик по меню закрывает его
+                s.menu = nil
+                if s.mode == "menu" then s.mode = "normal" end
                 return true
             elseif e == "key" and event[2] == keys.escape then
                 s.mode = "normal"; s.menu = nil; return true
             end
             return false
         end
-        
-        -- EDITOR
+
         if s.mode == "editor" then
             if e == "mouse_click" then
                 if event[2] ~= 1 then return false end
@@ -650,15 +573,11 @@ return {
                     return true
                 elseif k == keys.left then
                     if s.cx > 1 then s.cx = s.cx - 1
-                    elseif s.cy > 1 then
-                        s.cy = s.cy - 1; s.cx = clen(s.lines[s.cy]) + 1
-                    end
+                    elseif s.cy > 1 then s.cy = s.cy - 1; s.cx = clen(s.lines[s.cy]) + 1 end
                     return true
                 elseif k == keys.right then
                     if s.cx <= clen(s.lines[s.cy]) then s.cx = s.cx + 1
-                    elseif s.cy < #s.lines then
-                        s.cy = s.cy + 1; s.cx = 1
-                    end
+                    elseif s.cy < #s.lines then s.cy = s.cy + 1; s.cx = 1 end
                     return true
                 elseif k == keys.up then moveCursorVertical(s, -1); return true
                 elseif k == keys.down then moveCursorVertical(s, 1); return true
@@ -671,11 +590,9 @@ return {
             end
             return false
         end
-        
-        -- NORMAL MODE
+
         if e == "mouse_click" then
             local btn, mx, my = event[2], event[3], event[4]
-            
             if my == 1 and btn == 1 then
                 local cur = s.items[s.sel]
                 if mx >= 1 and mx <= 3 then
@@ -712,15 +629,19 @@ return {
                 end
                 return false
             end
-            
             if my >= LIST_TOP and my <= win.h - 2 then
                 local idx = s.scroll + (my - LIST_TOP)
                 local item = s.items[idx]
-                
                 if btn == 2 then
                     if item then
                         s.sel = idx
-                        if item.isDir then
+                        if item.isRoot then
+                            -- у корня нет Delete
+                            s.menu = { x = mx, y = my, items = {
+                                { label = "New File Here",   action = "newfilehere" },
+                                { label = "New Folder Here", action = "newdirhere" },
+                            } }
+                        elseif item.isDir then
                             s.menu = { x = mx, y = my, items = {
                                 { label = "New File Here",   action = "newfilehere" },
                                 { label = "New Folder Here", action = "newdirhere" },
@@ -744,35 +665,26 @@ return {
                     if item then
                         s.sel = idx
                         if item.isDir and not item.isRoot then
-                            if s.expanded[item.path] then
-                                s.expanded[item.path] = nil
-                            else
-                                s.expanded[item.path] = true
-                            end
+                            if s.expanded[item.path] then s.expanded[item.path] = nil
+                            else s.expanded[item.path] = true end
                             rebuildTree(s, item.path)
                         end
                         return true
                     end
                 end
             end
-            
         elseif e == "key" then
             local k = event[2]
             local cur = s.items[s.sel]
-            
-            if k == keys.up then
-                s.sel = math.max(1, s.sel - 1); return true
+            if k == keys.up then s.sel = math.max(1, s.sel - 1); return true
             elseif k == keys.down then
                 if #s.items > 0 then s.sel = math.min(#s.items, s.sel + 1) end
                 return true
             elseif k == keys.enter then
                 if cur and cur.isDir then
                     if not cur.isRoot then
-                        if s.expanded[cur.path] then
-                            s.expanded[cur.path] = nil
-                        else
-                            s.expanded[cur.path] = true
-                        end
+                        if s.expanded[cur.path] then s.expanded[cur.path] = nil
+                        else s.expanded[cur.path] = true end
                         rebuildTree(s, cur.path)
                     end
                     return true
